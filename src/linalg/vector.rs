@@ -58,6 +58,18 @@ impl Vector {
         self.data.is_empty()
     }
 
+    fn check_same_len(&self, other: &Vector) -> Result<(), LinalgError> {
+        // Guard clause: validate dimensions before doing math.
+        if self.len() != other.len() {
+            // `return` exits early, wrapping our error variant inside `Err(...)`.
+            return Err(LinalgError::DimensionMismatch {
+                expected: self.len(),
+                got: other.len(),
+            });
+        }
+        Ok(())
+    }
+
     /// Computes the dot product of `self` and `other`: sum of `self[i] * other[i]`.
     ///
     /// # Arguments
@@ -67,14 +79,7 @@ impl Vector {
     /// * `Ok(f64)` containing the dot product if both vectors have the same length.
     /// * `Err(LinalgError::DimensionMismatch)` if their lengths differ.
     pub fn dot(&self, other: &Vector) -> Result<f64, LinalgError> {
-        // Guard clause: validate dimensions before doing math.
-        if self.len() != other.len() {
-            // `return` exits early, wrapping our error variant inside `Err(...)`.
-            return Err(LinalgError::DimensionMismatch {
-                expected: self.len(),
-                got: other.len(),
-            });
-        }
+        self.check_same_len(other)?;
 
         // Functional iterator pipeline (zero intermediate arrays allocated—compiled to a tight loop):
         // 1. `.iter()` borrows each `&f64` from `self.data`.
@@ -90,6 +95,74 @@ impl Vector {
 
         // Wrap the final value in `Ok(...)` to satisfy the `Result<f64, LinalgError>` return type.
         Ok(sum)
+    }
+
+    /// Performs element-wise addition of `self` and `other`.
+    ///
+    /// # Returns
+    /// * `Ok(Vector)` containing `self[i] + other[i]` for each element.
+    /// * `Err(LinalgError::DimensionMismatch)` if the vectors have different lengths.
+    pub fn add(&self, other: &Vector) -> Result<Vector, LinalgError> {
+        if self.len() != other.len() {
+            return Err(LinalgError::DimensionMismatch {
+                expected: self.len(),
+                got: other.len(),
+            });
+        }
+
+        // `.collect()` consumes the iterator and builds a `Vec<f64>`.
+        // The `: Vec<f64>` type annotation tells Rust which collection type to build.
+        let data: Vec<f64> = self
+            .data
+            .iter()
+            .zip(other.data.iter())
+            .map(|(a, b)| a + b)
+            .collect();
+
+        Ok(Vector::new(data))
+    }
+
+    pub fn sub(&self, other: &Vector) -> Result<Vector, LinalgError> {
+        self.check_same_len(other)?;
+
+        let data: Vec<f64> = self
+            .data
+            .iter()
+            .zip(other.data.iter())
+            .map(|(a, b)| a - b)
+            .collect();
+
+        Ok(Vector::new(data))
+    }
+
+    /// Multiplies every element of the vector by a scalar value.
+    pub fn scale(&self, scalar: f64) -> Vector {
+        let data: Vec<f64> = self.data.iter().map(|a| a * scalar).collect();
+        Vector::new(data)
+    }
+
+    /// Returns the sum of all elements in the vector (0.0 if empty).
+    pub fn sum(&self) -> f64 {
+        self.data.iter().sum()
+    }
+
+    /// Returns &self.data
+    pub fn as_slice(&self) -> &[f64] {
+        &self.data
+    }
+
+    /// return the mean of the vector
+    pub fn mean(&self) -> Result<f64, LinalgError> {
+        if self.data.is_empty() {
+            return Err(LinalgError::EmptyInput)
+        }
+
+        Ok(self.sum() / self.data.len() as f64)
+    }
+
+    /// calculate the euclidian norm (L_2)
+    pub fn l2_norm(&self) -> f64 {
+        self.data.iter().map(|x| x * x).sum::<f64>().sqrt()
     }
 }
 
@@ -127,5 +200,76 @@ mod tests {
                 got: 3
             })
         );
+    }
+
+    #[test]
+    fn test_add() {
+        let a = Vector::new(vec![1.0, 2.0, 3.0]);
+        let b = Vector::new(vec![4.0, 5.0, 6.0]);
+        assert_eq!(a.add(&b), Ok(Vector::new(vec![5.0, 7.0, 9.0])));
+    }
+
+    #[test]
+    fn test_add_dimension_mismatch() {
+        let a = Vector::new(vec![1.0, 2.0]);
+        let b = Vector::new(vec![1.0, 2.0, 3.0]);
+        assert_eq!(
+            a.add(&b),
+            Err(LinalgError::DimensionMismatch {
+                expected: 2,
+                got: 3
+            })
+        );
+    }
+
+    #[test]
+    fn test_sub() {
+        let a = Vector::new(vec![5.0, 2.0, 3.0]);
+        let b = Vector::new(vec![1.0, 4.0, 3.0]);
+        assert_eq!(a.sub(&b), Ok(Vector::new(vec![4.0, -2.0, 0.0])));
+    }
+
+    #[test]
+    fn test_sub_dimension_mismatch() {
+        let a = Vector::new(vec![1.0, 2.0]);
+        let b = Vector::new(vec![1.0, 2.0, 3.0]);
+        assert_eq!(
+            a.sub(&b),
+            Err(LinalgError::DimensionMismatch {
+                expected:2,
+                got: 3
+            })
+        )
+    }
+
+    #[test]
+    fn test_scale() {
+        let a = Vector::new(vec![1.0, -2.0, 3.0]);
+        assert_eq!(a.scale(2.0), Vector::new(vec![2.0, -4.0, 6.0]));
+    }
+
+    #[test]
+    fn test_sum() {
+        let a = Vector::new(vec![1.0, 2.0, 3.5]);
+        assert_eq!(a.sum(), 6.5);
+        assert_eq!(Vector::new(vec![]).sum(), 0.0);
+    }
+
+    #[test]
+    fn test_mean() {
+        let a = Vector::new(vec![2.0, 4.0, 6.0]);
+        assert_eq!(a.mean(), Ok(4.0));
+    }
+
+    #[test]
+    fn test_mean_empty() {
+        let empty = Vector::new(vec![]);
+        assert_eq!(empty.mean(), Err(LinalgError::EmptyInput));
+    }
+
+    #[test]
+    fn test_l2_norm() {
+        let a = Vector::new(vec![3.0, 4.0]);
+        assert_eq!(a.l2_norm(), 5.0);
     }
 }
