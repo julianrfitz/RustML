@@ -1,4 +1,4 @@
-use rust_ml::data::load_csv;
+use rust_ml::data::{load_csv, train_test_split};
 use rust_ml::linalg::{LinalgError, Matrix, Vector};
 use rust_ml::metrics::{mse, r2_score, rmse};
 use rust_ml::models::LinearRegression;
@@ -11,8 +11,12 @@ Usage: rust_ml <model> <csv_path> [options]
 Models:
   linear_regression    options: --lr <f64> (default 0.05), --epochs <n> (default 5000)
 
+General options:
+  --test-ratio <f64>   fraction of rows held out for testing, e.g. 0.2 (default: no split)
+  --seed <u64>         shuffle seed for the split (default 42)
+
 Example:
-  cargo run -- linear_regression data/noisy.csv --epochs 10000";
+  cargo run -- linear_regression data/big.csv --test-ratio 0.2 --seed 1";
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -33,26 +37,59 @@ fn run(args: &[String]) -> Result<(), String> {
     let (x, y) = load_csv(path)?;
     println!("Loaded {} rows x {} features from {}", x.shape().0, x.shape().1, path);
 
+    let test_ratio: f64 = flag(opts, "--test-ratio", 0.0)?;
+    let seed: u64 = flag(opts, "--seed", 42)?;
+
+    // `test` is Some((x_test, y_test)) only when a split was requested.
+    let (x_train, y_train, test) = if test_ratio > 0.0 {
+        let s = train_test_split(&x, &y, test_ratio, seed)?;
+        (s.x_train, s.y_train, Some((s.x_test, s.y_test)))
+    } else {
+        (x, y, None)
+    };
+
     match model_name {
-        "linear_regression" => run_linear_regression(&x, &y, opts),
+        "linear_regression" => run_linear_regression(&x_train, &y_train, test.as_ref(), opts),
         other => Err(format!("unknown model '{other}'")),
     }
 }
 
-fn run_linear_regression(x: &Matrix, y: &Vector, opts: &[String]) -> Result<(), String> {
+fn run_linear_regression(
+    x: &Matrix,
+    y: &Vector,
+    test: Option<&(Matrix, Vector)>,
+    opts: &[String],
+) -> Result<(), String> {
     let lr: f64 = flag(opts, "--lr", 0.05)?;
     let epochs: usize = flag(opts, "--epochs", 5000)?;
 
     let mut model = LinearRegression::new(lr, epochs);
     model.fit(x, y).map_err(fmt_err)?;
-    let preds = model.predict(x).map_err(fmt_err)?;
+
+    if model.weights().as_slice().iter().any(|w| !w.is_finite()) || !model.bias().is_finite() {
+        return Err("training diverged (weights are NaN/inf). Try a smaller --lr".to_string());
+    }
 
     println!("\n--- linear_regression (lr={lr}, epochs={epochs}) ---");
     println!("weights: {:?}", model.weights().as_slice());
     println!("bias:    {:.6}", model.bias());
-    println!("MSE:     {:.6}", mse(y, &preds).map_err(fmt_err)?);
-    println!("RMSE:    {:.6}", rmse(y, &preds).map_err(fmt_err)?);
-    println!("R^2:     {:.6}", r2_score(y, &preds).map_err(fmt_err)?);
+
+    report("train", &model, x, y)?;
+    if let Some((x_test, y_test)) = test {
+        report("test", &model, x_test, y_test)?;
+    }
+    Ok(())
+}
+
+fn report(label: &str, model: &LinearRegression, x: &Matrix, y: &Vector) -> Result<(), String> {
+    let preds = model.predict(x).map_err(fmt_err)?;
+    println!(
+        "[{label}] n={} MSE={:.6} RMSE={:.6} R^2={:.6}",
+        y.len(),
+        mse(y, &preds).map_err(fmt_err)?,
+        rmse(y, &preds).map_err(fmt_err)?,
+        r2_score(y, &preds).map_err(fmt_err)?
+    );
     Ok(())
 }
 
