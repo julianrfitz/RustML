@@ -1,3 +1,4 @@
+pub mod data;
 pub mod linalg;
 pub mod metrics;
 pub mod models;
