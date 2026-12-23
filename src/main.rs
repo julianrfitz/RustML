@@ -2,6 +2,7 @@ use rust_ml::data::{load_csv, train_test_split};
 use rust_ml::linalg::{LinalgError, Matrix, Vector};
 use rust_ml::metrics::{mse, r2_score, rmse};
 use rust_ml::models::LinearRegression;
+use rust_ml::preprocessing::StandardScaler;
 use std::str::FromStr;
 use std::{env, process};
 
@@ -14,9 +15,10 @@ Models:
 General options:
   --test-ratio <f64>   fraction of rows held out for testing, e.g. 0.2 (default: no split)
   --seed <u64>         shuffle seed for the split (default 42)
+  --scale              standardize features (fit on training rows only)
 
 Example:
-  cargo run -- linear_regression data/big.csv --test-ratio 0.2 --seed 1";
+  cargo run -- linear_regression data/big.csv --test-ratio 0.2 --seed 1 --scale";
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -48,6 +50,18 @@ fn run(args: &[String]) -> Result<(), String> {
         (x, y, None)
     };
 
+    // Fit the scaler on training rows only, then apply it to the test rows too.
+    let (x_train, test) = if has_flag(opts, "--scale") {
+        let (scaler, x_scaled) = StandardScaler::fit_transform(&x_train).map_err(fmt_err)?;
+        let test = match test {
+            Some((x_te, y_te)) => Some((scaler.transform(&x_te).map_err(fmt_err)?, y_te)),
+            None => None,
+        };
+        (x_scaled, test)
+    } else {
+        (x_train, test)
+    };
+
     match model_name {
         "linear_regression" => run_linear_regression(&x_train, &y_train, test.as_ref(), opts),
         other => Err(format!("unknown model '{other}'")),
@@ -66,8 +80,8 @@ fn run_linear_regression(
     let mut model = LinearRegression::new(lr, epochs);
     model.fit(x, y).map_err(fmt_err)?;
 
-    if model.weights().as_slice().iter().any(|w| !w.is_finite()) || !model.bias().is_finite() {
-        return Err("training diverged (weights are NaN/inf). Try a smaller --lr".to_string());
+    if !model.bias().is_finite() || model.weights().as_slice().iter().any(|w| !w.is_finite()) {
+        return Err("training diverged (weights are NaN/inf). Try a smaller --lr or --scale".to_string());
     }
 
     println!("\n--- linear_regression (lr={lr}, epochs={epochs}) ---");
@@ -103,6 +117,11 @@ fn flag<T: FromStr>(opts: &[String], name: &str, default: T) -> Result<T, String
                 .map_err(|_| format!("invalid value '{raw}' for {name}"))
         }
     }
+}
+
+/// True if a value-less flag such as `--scale` is present.
+fn has_flag(opts: &[String], name: &str) -> bool {
+    opts.iter().any(|a| a == name)
 }
 
 fn fmt_err(e: LinalgError) -> String {
