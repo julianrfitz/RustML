@@ -17,7 +17,7 @@ A machine learning library in Rust, built from scratch as a learning project. Ev
 - [x] CSV loading
 - [x] Command-line model runner
 - [x] Train/test split (seeded shuffle)
-- [ ] Preprocessing (feature scaling)
+- [x] Preprocessing (feature scaling)
 - [ ] Logistic Regression
 - [ ] Additional supervised and unsupervised algorithms
 
@@ -36,6 +36,7 @@ src/
 ├── lib.rs
 ├── main.rs                   # command-line runner
 ├── data.rs                   # load_csv, train_test_split, Split
+├── preprocessing.rs          # StandardScaler: fit, transform, fit_transform, means, stds
 ├── rng.rs                    # Rng: seeded xorshift64 generator
 ├── metrics.rs                # mse, rmse, r2_score
 ├── linalg/
@@ -76,24 +77,27 @@ The only model so far is `linear_regression`.
 | `--epochs <n>` | `5000` | Number of gradient descent steps |
 | `--test-ratio <f64>` | no split | Fraction of rows held out for testing, e.g. `0.2` |
 | `--seed <u64>` | `42` | Shuffle seed for the split |
+| `--scale` | off | Standardize features, using training rows only to fit the scaler |
 
-Train on 80% of the rows and evaluate on the other 20%:
+Standardize the features, train on 80% of the rows, and evaluate on the other 20%:
 
 ```bash
-cargo run -- linear_regression data/big.csv --test-ratio 0.2 --seed 1 --lr 0.01
+cargo run -- linear_regression data/big.csv --test-ratio 0.2 --seed 1 --scale
 ```
 
 ```text
 Loaded 200 rows x 2 features from data/big.csv
 
---- linear_regression (lr=0.01, epochs=5000) ---
-weights: [3.0308815958138835, -1.934695549292433]
-bias:    4.550936
+--- linear_regression (lr=0.05, epochs=5000) ---
+weights: [8.705713726738608, -5.767333889018241]
+bias:    10.866590
 [train] n=160 MSE=0.985034 RMSE=0.992489 R^2=0.992050
-[test] n=40 MSE=0.768163 RMSE=0.876449 R^2=0.994051
+[test] n=40 MSE=0.768165 RMSE=0.876450 R^2=0.994051
 ```
 
-If training diverges, the runner reports an error. Lower `--lr` and try again. `big.csv` needs a smaller value than the default because its features are not scaled.
+With `--scale`, the weights and bias apply to the standardized features, so they differ from the coefficients in the original units.
+
+If training diverges, the runner reports an error. Add `--scale` or lower `--lr` and try again. For example, `big.csv` diverges at the default learning rate without scaling, but trains with either `--scale` or `--lr 0.01`.
 
 ### CSV Format
 
@@ -113,6 +117,7 @@ x1,x2,y
 use rust_ml::data::{load_csv, train_test_split};
 use rust_ml::metrics::{r2_score, rmse};
 use rust_ml::models::LinearRegression;
+use rust_ml::preprocessing::StandardScaler;
 
 fn main() {
     let (x, y) = load_csv("data/big.csv").unwrap();
@@ -120,10 +125,14 @@ fn main() {
     // Hold out 20% of the rows, shuffled with seed 1
     let split = train_test_split(&x, &y, 0.2, 1).unwrap();
 
-    let mut model = LinearRegression::new(0.01, 5000);
-    model.fit(&split.x_train, &split.y_train).unwrap();
+    // Learn the means and standard deviations from the training rows only
+    let (scaler, x_train) = StandardScaler::fit_transform(&split.x_train).unwrap();
+    let x_test = scaler.transform(&split.x_test).unwrap();
 
-    let preds = model.predict(&split.x_test).unwrap();
+    let mut model = LinearRegression::new(0.05, 5000);
+    model.fit(&x_train, &split.y_train).unwrap();
+
+    let preds = model.predict(&x_test).unwrap();
     println!("weights: {:?}", model.weights().as_slice());
     println!("bias:    {}", model.bias());
     println!("RMSE:    {}", rmse(&split.y_test, &preds).unwrap());
@@ -150,10 +159,14 @@ cargo run -- linear_regression data/noisy.csv
 ## Design Notes
 
 - **Storage**: `Matrix` stores its data in a flat, row-major `Vec<f64>`. Element `(r, c)` lives at `data[r * cols + c]`.
-- **Error handling**: Fallible linear algebra, metric, and model operations return `Result<T, LinalgError>` instead of panicking. The data functions and the command-line runner return `Result<T, String>` with readable messages, including line numbers for bad CSV rows.
+- **Error handling**: Fallible linear algebra, metric, preprocessing, and model operations return `Result<T, LinalgError>` instead of panicking. The data functions and the command-line runner return `Result<T, String>` with readable messages, including line numbers for bad CSV rows.
 - **Linear Regression**: Trained with batch gradient descent on the MSE loss.
   - Prediction: ŷ = Xw + b
   - Weight gradient: (2/n) · Xᵀ(ŷ − y)
   - Bias gradient: (2/n) · Σ(ŷ − y)
 - **Train/test split**: Row indices are shuffled with Fisher-Yates, then divided into test and train sets. Each row stays paired with its target.
+- **Feature scaling**: `StandardScaler` rescales each column with z = (x − mean) / std.
+  - It uses the population standard deviation (divide by n). R's `scale()` divides by n − 1, so its values differ slightly.
+  - The scaler is fitted on the training rows and then applied to the test rows, so no test data leaks into training.
+  - A constant column becomes all zeros instead of NaN.
 - **Randomness**: `Rng` is a small xorshift64 generator. The same seed always gives the same split. It is not suitable for cryptography.
