@@ -57,6 +57,87 @@ pub fn r2_score(y_true: &Vector, y_pred: &Vector) -> Result<f64, LinalgError> {
     Ok(1.0 - (ss_res / ss_tot))
 }
 
+/// Returns (true positives, false positives, false negatives, true negatives).
+fn confusion_counts(
+    y_true: &Vector,
+    y_pred: &Vector,
+) -> Result<(f64, f64, f64, f64), LinalgError> {
+    if y_true.is_empty() {
+        return Err(LinalgError::EmptyInput);
+    }
+    if y_true.len() != y_pred.len() {
+        return Err(LinalgError::DimensionMismatch {
+            expected: y_true.len(),
+            got: y_pred.len(),
+        });
+    }
+
+    let (mut tp, mut fp, mut fneg, mut tn) = (0.0, 0.0, 0.0, 0.0);
+    for (t, p) in y_true.as_slice().iter().zip(y_pred.as_slice()) {
+        match (*t >= 0.5, *p >= 0.5) {
+            (true, true) => tp += 1.0,
+            (false, true) => fp += 1.0,
+            (true, false) => fneg += 1.0,
+            (false, false) => tn += 1.0,
+        }
+    }
+    Ok((tp, fp, fneg, tn))
+}
+
+/// Fraction of predictions that are correct: (TP + TN) / n
+pub fn accuracy(y_true: &Vector, y_pred: &Vector) -> Result<f64, LinalgError> {
+    let (tp, fp, fneg, tn) = confusion_counts(y_true, y_pred)?;
+    Ok((tp + tn) / (tp + fp + fneg + tn))
+}
+
+/// Of everything predicted positive, how much was truly positive: TP / (TP + FP).
+/// Returns 0.0 when nothing was predicted positive.
+pub fn precision(y_true: &Vector, y_pred: &Vector) -> Result<f64, LinalgError> {
+    let (tp, fp, _, _) = confusion_counts(y_true, y_pred)?;
+    let denom = tp + fp;
+    Ok(if denom == 0.0 { 0.0 } else { tp / denom })
+}
+
+/// Of everything truly positive, how much was found: TP / (TP + FN).
+/// Returns 0.0 when there are no positives.
+pub fn recall(y_true: &Vector, y_pred: &Vector) -> Result<f64, LinalgError> {
+    let (tp, _, fneg, _) = confusion_counts(y_true, y_pred)?;
+    let denom = tp + fneg;
+    Ok(if denom == 0.0 { 0.0 } else { tp / denom })
+}
+
+/// Harmonic mean of precision and recall.
+pub fn f1_score(y_true: &Vector, y_pred: &Vector) -> Result<f64, LinalgError> {
+    let p = precision(y_true, y_pred)?;
+    let r = recall(y_true, y_pred)?;
+    Ok(if p + r == 0.0 { 0.0 } else { 2.0 * p * r / (p + r) })
+}
+
+/// Binary cross-entropy: -mean(y*ln(p) + (1-y)*ln(1-p)).
+/// Probabilities are clamped to [1e-15, 1 - 1e-15] so ln(0) can't produce infinity.
+pub fn log_loss(y_true: &Vector, y_prob: &Vector) -> Result<f64, LinalgError> {
+    if y_true.is_empty() {
+        return Err(LinalgError::EmptyInput);
+    }
+    if y_true.len() != y_prob.len() {
+        return Err(LinalgError::DimensionMismatch {
+            expected: y_true.len(),
+            got: y_prob.len(),
+        });
+    }
+    let eps = 1e-15;
+    let total: f64 = y_true
+        .as_slice()
+        .iter()
+        .zip(y_prob.as_slice())
+        .map(|(t, p)| {
+            let p = p.clamp(eps, 1.0 - eps);
+            -(t * p.ln() + (1.0 - t) * (1.0 - p).ln())
+        })
+        .sum();
+    Ok(total / y_true.len() as f64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,5 +183,39 @@ mod tests {
                 got: 1
             })
         );
+    }
+
+    #[test]
+    fn test_classification_metrics() {
+        // TP=2, FP=1, FN=1, TN=2
+        let y_true = Vector::new(vec![1.0, 1.0, 0.0, 0.0, 1.0, 0.0]);
+        let y_pred = Vector::new(vec![1.0, 0.0, 0.0, 1.0, 1.0, 0.0]);
+        assert!((accuracy(&y_true, &y_pred).unwrap() - 4.0 / 6.0).abs() < 1e-12);
+        assert!((precision(&y_true, &y_pred).unwrap() - 2.0 / 3.0).abs() < 1e-12);
+        assert!((recall(&y_true, &y_pred).unwrap() - 2.0 / 3.0).abs() < 1e-12);
+        assert!((f1_score(&y_true, &y_pred).unwrap() - 2.0 / 3.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_precision_zero_when_no_positive_predictions() {
+        let y_true = Vector::new(vec![1.0, 0.0]);
+        let y_pred = Vector::new(vec![0.0, 0.0]);
+        assert_eq!(precision(&y_true, &y_pred), Ok(0.0));
+        assert_eq!(f1_score(&y_true, &y_pred), Ok(0.0));
+    }
+
+    #[test]
+    fn test_log_loss_known_value() {
+        let y_true = Vector::new(vec![1.0, 0.0]);
+        let y_prob = Vector::new(vec![0.9, 0.2]);
+        let expected = -((0.9_f64).ln() + (0.8_f64).ln()) / 2.0;
+        assert!((log_loss(&y_true, &y_prob).unwrap() - expected).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_log_loss_survives_extreme_probabilities() {
+        let y_true = Vector::new(vec![1.0]);
+        let y_prob = Vector::new(vec![0.0]);
+        assert!(log_loss(&y_true, &y_prob).unwrap().is_finite());
     }
 }

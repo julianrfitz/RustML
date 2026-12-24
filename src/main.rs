@@ -1,7 +1,9 @@
 use rust_ml::data::{load_csv, train_test_split};
 use rust_ml::linalg::{LinalgError, Matrix, Vector};
-use rust_ml::metrics::{mse, r2_score, rmse};
-use rust_ml::models::LinearRegression;
+use rust_ml::metrics::{
+    accuracy, f1_score, log_loss, mse, precision, r2_score, recall, rmse,
+};
+use rust_ml::models::{LinearRegression, LogisticRegression};
 use rust_ml::preprocessing::StandardScaler;
 use std::str::FromStr;
 use std::{env, process};
@@ -10,15 +12,18 @@ const USAGE: &str = "\
 Usage: rust_ml <model> <csv_path> [options]
 
 Models:
-  linear_regression    options: --lr <f64> (default 0.05), --epochs <n> (default 5000)
+  linear_regression      options: --lr <f64> (default 0.05), --epochs <n> (default 5000)
+  logistic_regression    options: --lr <f64> (default 0.1),  --epochs <n> (default 5000)
+                         labels (last CSV column) must be exactly 0 or 1
 
 General options:
   --test-ratio <f64>   fraction of rows held out for testing, e.g. 0.2 (default: no split)
   --seed <u64>         shuffle seed for the split (default 42)
   --scale              standardize features (fit on training rows only)
 
-Example:
-  cargo run -- linear_regression data/big.csv --test-ratio 0.2 --seed 1 --scale";
+Examples:
+  cargo run -- linear_regression data/big.csv --test-ratio 0.2 --seed 1 --scale
+  cargo run -- logistic_regression data/classify.csv --test-ratio 0.2 --seed 1 --scale";
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -64,6 +69,7 @@ fn run(args: &[String]) -> Result<(), String> {
 
     match model_name {
         "linear_regression" => run_linear_regression(&x_train, &y_train, test.as_ref(), opts),
+        "logistic_regression" => run_logistic_regression(&x_train, &y_train, test.as_ref(), opts),
         other => Err(format!("unknown model '{other}'")),
     }
 }
@@ -79,23 +85,54 @@ fn run_linear_regression(
 
     let mut model = LinearRegression::new(lr, epochs);
     model.fit(x, y).map_err(fmt_err)?;
-
-    if !model.bias().is_finite() || model.weights().as_slice().iter().any(|w| !w.is_finite()) {
-        return Err("training diverged (weights are NaN/inf). Try a smaller --lr or --scale".to_string());
-    }
+    check_finite(model.weights().as_slice(), model.bias())?;
 
     println!("\n--- linear_regression (lr={lr}, epochs={epochs}) ---");
     println!("weights: {:?}", model.weights().as_slice());
     println!("bias:    {:.6}", model.bias());
 
-    report("train", &model, x, y)?;
+    report_regression("train", &model, x, y)?;
     if let Some((x_test, y_test)) = test {
-        report("test", &model, x_test, y_test)?;
+        report_regression("test", &model, x_test, y_test)?;
     }
     Ok(())
 }
 
-fn report(label: &str, model: &LinearRegression, x: &Matrix, y: &Vector) -> Result<(), String> {
+fn run_logistic_regression(
+    x: &Matrix,
+    y: &Vector,
+    test: Option<&(Matrix, Vector)>,
+    opts: &[String],
+) -> Result<(), String> {
+    let lr: f64 = flag(opts, "--lr", 0.1)?;
+    let epochs: usize = flag(opts, "--epochs", 5000)?;
+
+    check_binary_labels(y)?;
+    if let Some((_, y_test)) = test {
+        check_binary_labels(y_test)?;
+    }
+
+    let mut model = LogisticRegression::new(lr, epochs);
+    model.fit(x, y).map_err(fmt_err)?;
+    check_finite(model.weights().as_slice(), model.bias())?;
+
+    println!("\n--- logistic_regression (lr={lr}, epochs={epochs}) ---");
+    println!("weights: {:?}", model.weights().as_slice());
+    println!("bias:    {:.6}", model.bias());
+
+    report_classification("train", &model, x, y)?;
+    if let Some((x_test, y_test)) = test {
+        report_classification("test", &model, x_test, y_test)?;
+    }
+    Ok(())
+}
+
+fn report_regression(
+    label: &str,
+    model: &LinearRegression,
+    x: &Matrix,
+    y: &Vector,
+) -> Result<(), String> {
     let preds = model.predict(x).map_err(fmt_err)?;
     println!(
         "[{label}] n={} MSE={:.6} RMSE={:.6} R^2={:.6}",
@@ -104,6 +141,40 @@ fn report(label: &str, model: &LinearRegression, x: &Matrix, y: &Vector) -> Resu
         rmse(y, &preds).map_err(fmt_err)?,
         r2_score(y, &preds).map_err(fmt_err)?
     );
+    Ok(())
+}
+
+fn report_classification(
+    label: &str,
+    model: &LogisticRegression,
+    x: &Matrix,
+    y: &Vector,
+) -> Result<(), String> {
+    let labels = model.predict(x).map_err(fmt_err)?;
+    let probs = model.predict_proba(x).map_err(fmt_err)?;
+    println!(
+        "[{label}] n={} accuracy={:.4} precision={:.4} recall={:.4} f1={:.4} log_loss={:.4}",
+        y.len(),
+        accuracy(y, &labels).map_err(fmt_err)?,
+        precision(y, &labels).map_err(fmt_err)?,
+        recall(y, &labels).map_err(fmt_err)?,
+        f1_score(y, &labels).map_err(fmt_err)?,
+        log_loss(y, &probs).map_err(fmt_err)?
+    );
+    Ok(())
+}
+
+fn check_finite(weights: &[f64], bias: f64) -> Result<(), String> {
+    if !bias.is_finite() || weights.iter().any(|w| !w.is_finite()) {
+        return Err("training diverged (weights are NaN/inf). Try a smaller --lr or --scale".to_string());
+    }
+    Ok(())
+}
+
+fn check_binary_labels(y: &Vector) -> Result<(), String> {
+    if y.as_slice().iter().any(|&v| v != 0.0 && v != 1.0) {
+        return Err("logistic_regression needs labels (last CSV column) that are exactly 0 or 1".to_string());
+    }
     Ok(())
 }
 
