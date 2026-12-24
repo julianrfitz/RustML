@@ -11,42 +11,45 @@ A machine learning library in Rust, built from scratch as a learning project. Ev
 ## Roadmap
 
 - [x] Core linear algebra utilities (vectors and matrices)
-- [x] Evaluation metrics (MSE, RMSE, R²)
+- [x] Regression metrics (MSE, RMSE, R²)
 - [x] Linear Regression (batch gradient descent)
 - [x] Runnable examples
 - [x] CSV loading
 - [x] Command-line model runner
 - [x] Train/test split (seeded shuffle)
 - [x] Preprocessing (feature scaling)
-- [ ] Logistic Regression
+- [x] Logistic Regression (binary, batch gradient descent)
+- [x] Classification metrics (accuracy, precision, recall, F1, log loss)
 - [ ] Additional supervised and unsupervised algorithms
 
 ## Project Structure
 
 ```text
 data/
-├── clean.csv                 # 6 rows, exactly y = 3*x1 - 2*x2 + 5
-├── noisy.csv                 # the same 6 points with noise added to y
-└── big.csv                   # 200 rows, 2 features
+├── clean.csv                  # 6 rows, exactly y = 3*x1 - 2*x2 + 5
+├── noisy.csv                  # the same 6 points with noise added to y
+├── big.csv                    # 200 rows, 2 features, numeric target
+└── classify.csv               # 200 rows, 2 features, 0/1 label
 examples/
-└── linear_regression.rs      # using the library from code
+└── linear_regression.rs       # using the library from code
 reference/
-└── linear_regression.R       # the same small datasets fitted with R's lm()
+└── linear_regression.R        # the same small datasets fitted with R's lm()
 src/
 ├── lib.rs
-├── main.rs                   # command-line runner
-├── data.rs                   # load_csv, train_test_split, Split
-├── preprocessing.rs          # StandardScaler: fit, transform, fit_transform, means, stds
-├── rng.rs                    # Rng: seeded xorshift64 generator
-├── metrics.rs                # mse, rmse, r2_score
+├── main.rs                    # command-line runner
+├── data.rs                    # load_csv, train_test_split, Split
+├── preprocessing.rs           # StandardScaler: fit, transform, fit_transform, means, stds
+├── rng.rs                     # Rng: seeded xorshift64 generator
+├── metrics.rs                 # mse, rmse, r2_score, accuracy, precision, recall, f1_score, log_loss
 ├── linalg/
-│   ├── mod.rs                # re-exports LinalgError, Vector, Matrix
-│   ├── error.rs              # LinalgError (DimensionMismatch, ShapeMismatch, EmptyInput)
-│   ├── vector.rs             # Vector: dot, add, sub, scale, sum, mean, l2_norm
-│   └── matrix.rs             # Matrix: row-major storage, transpose, mat_vec_mul, mat_mul
+│   ├── mod.rs                 # re-exports LinalgError, Vector, Matrix
+│   ├── error.rs               # LinalgError (DimensionMismatch, ShapeMismatch, EmptyInput)
+│   ├── vector.rs              # Vector: dot, add, sub, scale, sum, mean, l2_norm
+│   └── matrix.rs              # Matrix: row-major storage, transpose, mat_vec_mul, mat_mul
 └── models/
     ├── mod.rs
-    └── linear_regression.rs  # LinearRegression: fit, predict, weights, bias
+    ├── linear_regression.rs   # LinearRegression: fit, predict, weights, bias
+    └── logistic_regression.rs # LogisticRegression: fit, predict, predict_proba, weights, bias; sigmoid
 ```
 
 ## Getting Started
@@ -69,15 +72,22 @@ cargo test
 cargo run -- <model> <csv_path> [options]
 ```
 
-The only model so far is `linear_regression`.
+| Model | Predicts | Metrics reported |
+| --- | --- | --- |
+| `linear_regression` | A number | MSE, RMSE, R² |
+| `logistic_regression` | A 0 or 1 label | Accuracy, precision, recall, F1, log loss |
+
+Both models accept the same options:
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `--lr <f64>` | `0.05` | Learning rate |
+| `--lr <f64>` | `0.05` linear, `0.1` logistic | Learning rate |
 | `--epochs <n>` | `5000` | Number of gradient descent steps |
 | `--test-ratio <f64>` | no split | Fraction of rows held out for testing, e.g. `0.2` |
 | `--seed <u64>` | `42` | Shuffle seed for the split |
 | `--scale` | off | Standardize features, using training rows only to fit the scaler |
+
+### Linear Regression
 
 Standardize the features, train on 80% of the rows, and evaluate on the other 20%:
 
@@ -95,6 +105,28 @@ bias:    10.866590
 [test] n=40 MSE=0.768165 RMSE=0.876450 R^2=0.994051
 ```
 
+### Logistic Regression
+
+The same steps on a dataset with 0/1 labels:
+
+```bash
+cargo run -- logistic_regression data/classify.csv --test-ratio 0.2 --seed 1 --scale
+```
+
+```text
+Loaded 200 rows x 2 features from data/classify.csv
+
+--- logistic_regression (lr=0.1, epochs=5000) ---
+weights: [4.510745939743024, 5.285054338188519]
+bias:    -0.109635
+[train] n=160 accuracy=0.9688 precision=0.9634 recall=0.9753 f1=0.9693 log_loss=0.0722
+[test] n=40 accuracy=0.9750 precision=1.0000 recall=0.9474 f1=0.9730 log_loss=0.0525
+```
+
+The default settings stop before the weights fully converge. To compare coefficients with an exact solver such as R's `glm()`, train for longer, e.g. `--scale --lr 1 --epochs 20000`, and give the solver features standardized the same way.
+
+### Scaling and Divergence
+
 With `--scale`, the weights and bias apply to the standardized features, so they differ from the coefficients in the original units.
 
 If training diverges, the runner reports an error. Add `--scale` or lower `--lr` and try again. For example, `big.csv` diverges at the default learning rate without scaling, but trains with either `--scale` or `--lr 0.01`.
@@ -103,7 +135,8 @@ If training diverges, the runner reports an error. Add `--scale` or lower `--lr`
 
 - The first row must be a header.
 - Every value must be numeric.
-- The last column is the target `y`, and every column before it is a feature.
+- The last column is the target, and every column before it is a feature.
+- For `logistic_regression`, the target must be exactly 0 or 1.
 
 ```text
 x1,x2,y
@@ -112,6 +145,8 @@ x1,x2,y
 ```
 
 ## Library Usage
+
+### Regression
 
 ```rust
 use rust_ml::data::{load_csv, train_test_split};
@@ -140,15 +175,43 @@ fn main() {
 }
 ```
 
-For an example that builds its data in code, run:
+For a linear regression example that builds its data in code, run:
 
 ```bash
 cargo run --example linear_regression
 ```
 
+### Classification
+
+```rust
+use rust_ml::data::{load_csv, train_test_split};
+use rust_ml::metrics::{accuracy, f1_score, log_loss};
+use rust_ml::models::LogisticRegression;
+use rust_ml::preprocessing::StandardScaler;
+
+fn main() {
+    let (x, y) = load_csv("data/classify.csv").unwrap();
+    let split = train_test_split(&x, &y, 0.2, 1).unwrap();
+
+    let (scaler, x_train) = StandardScaler::fit_transform(&split.x_train).unwrap();
+    let x_test = scaler.transform(&split.x_test).unwrap();
+
+    let mut model = LogisticRegression::new(0.1, 5000);
+    model.fit(&x_train, &split.y_train).unwrap();
+
+    let labels = model.predict(&x_test).unwrap(); // 0.0 or 1.0
+    let probs = model.predict_proba(&x_test).unwrap(); // P(y = 1)
+    println!("accuracy: {}", accuracy(&split.y_test, &labels).unwrap());
+    println!("F1:       {}", f1_score(&split.y_test, &labels).unwrap());
+    println!("log loss: {}", log_loss(&split.y_test, &probs).unwrap());
+}
+```
+
+When calling the library directly, make sure the labels are 0.0 or 1.0. The command-line runner checks this, but `fit` does not.
+
 ## Checking Against R
 
-`reference/linear_regression.R` fits the `clean.csv` and `noisy.csv` data with `lm()`. Compare its coefficients and metrics with the Rust output:
+`reference/linear_regression.R` fits the `clean.csv` and `noisy.csv` data with `lm()`. Compare its coefficients and metrics with the Rust output. Logistic regression does not have a reference script yet.
 
 ```bash
 Rscript reference/linear_regression.R
@@ -164,6 +227,13 @@ cargo run -- linear_regression data/noisy.csv
   - Prediction: ŷ = Xw + b
   - Weight gradient: (2/n) · Xᵀ(ŷ − y)
   - Bias gradient: (2/n) · Σ(ŷ − y)
+- **Logistic Regression**: Trained with batch gradient descent on binary cross-entropy (log loss), with no regularization.
+  - Probability: p = σ(Xw + b), where σ(z) = 1 / (1 + e⁻ᶻ)
+  - Weight gradient: (1/n) · Xᵀ(p − y)
+  - Bias gradient: (1/n) · Σ(p − y)
+  - Label: 1 if p ≥ 0.5, otherwise 0
+  - `sigmoid` uses a different but equivalent formula for negative z, so large values do not overflow.
+- **Classification metrics**: Label 1 is the positive class. Precision, recall, and F1 return 0 when their denominator is 0. `log_loss` clamps probabilities to [1e-15, 1 − 1e-15] to avoid ln(0).
 - **Train/test split**: Row indices are shuffled with Fisher-Yates, then divided into test and train sets. Each row stays paired with its target.
 - **Feature scaling**: `StandardScaler` rescales each column with z = (x − mean) / std.
   - It uses the population standard deviation (divide by n). R's `scale()` divides by n − 1, so its values differ slightly.
