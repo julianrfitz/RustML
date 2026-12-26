@@ -3,7 +3,7 @@ use rust_ml::linalg::{LinalgError, Matrix, Vector};
 use rust_ml::metrics::{
     accuracy, f1_score, log_loss, mse, precision, r2_score, recall, rmse,
 };
-use rust_ml::models::{LinearRegression, LogisticRegression};
+use rust_ml::models::{KNearestNeighbors, LinearRegression, LogisticRegression};
 use rust_ml::preprocessing::StandardScaler;
 use std::str::FromStr;
 use std::{env, process};
@@ -15,6 +15,9 @@ Models:
   linear_regression      options: --lr <f64> (default 0.05), --epochs <n> (default 5000)
   logistic_regression    options: --lr <f64> (default 0.1),  --epochs <n> (default 5000)
                          labels (last CSV column) must be exactly 0 or 1
+  knn                    options: --k <n> (default 5)
+                         labels (last CSV column) must be exactly 0 or 1
+  knn_regression         options: --k <n> (default 5)
 
 General options:
   --test-ratio <f64>   fraction of rows held out for testing, e.g. 0.2 (default: no split)
@@ -23,7 +26,9 @@ General options:
 
 Examples:
   cargo run -- linear_regression data/big.csv --test-ratio 0.2 --seed 1 --scale
-  cargo run -- logistic_regression data/classify.csv --test-ratio 0.2 --seed 1 --scale";
+  cargo run -- logistic_regression data/classify.csv --test-ratio 0.2 --seed 1 --scale
+  cargo run -- knn data/classify.csv --test-ratio 0.2 --seed 1 --scale
+  cargo run -- knn_regression data/big.csv --test-ratio 0.2 --seed 1 --scale";
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -70,6 +75,8 @@ fn run(args: &[String]) -> Result<(), String> {
     match model_name {
         "linear_regression" => run_linear_regression(&x_train, &y_train, test.as_ref(), opts),
         "logistic_regression" => run_logistic_regression(&x_train, &y_train, test.as_ref(), opts),
+        "knn" => run_knn(&x_train, &y_train, test.as_ref(), opts, false),
+        "knn_regression" => run_knn(&x_train, &y_train, test.as_ref(), opts, true),
         other => Err(format!("unknown model '{other}'")),
     }
 }
@@ -127,6 +134,35 @@ fn run_logistic_regression(
     Ok(())
 }
 
+fn run_knn(
+    x: &Matrix,
+    y: &Vector,
+    test: Option<&(Matrix, Vector)>,
+    opts: &[String],
+    regression: bool,
+) -> Result<(), String> {
+    let k: usize = flag(opts, "--k", 5)?;
+
+    if !regression {
+        check_binary_labels(y)?;
+        if let Some((_, y_test)) = test {
+            check_binary_labels(y_test)?;
+        }
+    }
+
+    let mut model = KNearestNeighbors::new(k);
+    model.fit(x, y).map_err(fmt_err)?;
+
+    let name = if regression { "knn_regression" } else { "knn" };
+    println!("\n--- {name} (k={k}) ---");
+
+    report_knn("train", &model, x, y, regression)?;
+    if let Some((x_test, y_test)) = test {
+        report_knn("test", &model, x_test, y_test, regression)?;
+    }
+    Ok(())
+}
+
 fn report_regression(
     label: &str,
     model: &LinearRegression,
@@ -134,12 +170,16 @@ fn report_regression(
     y: &Vector,
 ) -> Result<(), String> {
     let preds = model.predict(x).map_err(fmt_err)?;
+    print_regression_metrics(label, y, &preds)
+}
+
+fn print_regression_metrics(label: &str, y: &Vector, preds: &Vector) -> Result<(), String> {
     println!(
         "[{label}] n={} MSE={:.6} RMSE={:.6} R^2={:.6}",
         y.len(),
-        mse(y, &preds).map_err(fmt_err)?,
-        rmse(y, &preds).map_err(fmt_err)?,
-        r2_score(y, &preds).map_err(fmt_err)?
+        mse(y, preds).map_err(fmt_err)?,
+        rmse(y, preds).map_err(fmt_err)?,
+        r2_score(y, preds).map_err(fmt_err)?
     );
     Ok(())
 }
@@ -164,6 +204,29 @@ fn report_classification(
     Ok(())
 }
 
+fn report_knn(
+    label: &str,
+    model: &KNearestNeighbors,
+    x: &Matrix,
+    y: &Vector,
+    regression: bool,
+) -> Result<(), String> {
+    if regression {
+        let preds = model.predict_regression(x).map_err(fmt_err)?;
+        return print_regression_metrics(label, y, &preds);
+    }
+    let preds = model.predict(x).map_err(fmt_err)?;
+    println!(
+        "[{label}] n={} accuracy={:.4} precision={:.4} recall={:.4} f1={:.4}",
+        y.len(),
+        accuracy(y, &preds).map_err(fmt_err)?,
+        precision(y, &preds).map_err(fmt_err)?,
+        recall(y, &preds).map_err(fmt_err)?,
+        f1_score(y, &preds).map_err(fmt_err)?
+    );
+    Ok(())
+}
+
 fn check_finite(weights: &[f64], bias: f64) -> Result<(), String> {
     if !bias.is_finite() || weights.iter().any(|w| !w.is_finite()) {
         return Err("training diverged (weights are NaN/inf). Try a smaller --lr or --scale".to_string());
@@ -173,7 +236,7 @@ fn check_finite(weights: &[f64], bias: f64) -> Result<(), String> {
 
 fn check_binary_labels(y: &Vector) -> Result<(), String> {
     if y.as_slice().iter().any(|&v| v != 0.0 && v != 1.0) {
-        return Err("logistic_regression needs labels (last CSV column) that are exactly 0 or 1".to_string());
+        return Err("this model needs labels (last CSV column) that are exactly 0 or 1".to_string());
     }
     Ok(())
 }
