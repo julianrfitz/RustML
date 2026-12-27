@@ -1,3 +1,4 @@
+use super::util::{row, squared_distance};
 use crate::linalg::{LinalgError, Matrix, Vector};
 
 /// k-nearest-neighbors model. `predict` does binary 0/1 classification by
@@ -76,14 +77,6 @@ impl KNearestNeighbors {
         dists.sort_by(|a, b| a.0.total_cmp(&b.0));
         dists.iter().take(self.k).map(|&(_, label)| label).collect()
     }
-}
-
-fn row(m: &Matrix, r: usize) -> &[f64] {
-    &m.data[r * m.cols..(r + 1) * m.cols]
-}
-
-fn squared_distance(a: &[f64], b: &[f64]) -> f64 {
-    a.iter().zip(b).map(|(p, q)| (p - q).powi(2)).sum()
 }
 
 /// 1.0 if more than half the neighbors are 1.0, else 0.0 (ties go to 0.0).

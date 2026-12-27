@@ -3,8 +3,9 @@ use rust_ml::linalg::{LinalgError, Matrix, Vector};
 use rust_ml::metrics::{
     accuracy, f1_score, log_loss, mse, precision, r2_score, recall, rmse,
 };
-use rust_ml::models::{KNearestNeighbors, LinearRegression, LogisticRegression};
+use rust_ml::models::{KMeans, KNearestNeighbors, LinearRegression, LogisticRegression};
 use rust_ml::preprocessing::StandardScaler;
+use std::collections::HashMap;
 use std::str::FromStr;
 use std::{env, process};
 
@@ -18,17 +19,21 @@ Models:
   knn                    options: --k <n> (default 5)
                          labels (last CSV column) must be exactly 0 or 1
   knn_regression         options: --k <n> (default 5)
+  kmeans                 options: --k <n> (default 3), --max-iters <n> (default 300)
+                         --n-init <n> (default 10): restarts, keeps the lowest inertia
+                         the last CSV column is not used for fitting, only to report purity
 
 General options:
   --test-ratio <f64>   fraction of rows held out for testing, e.g. 0.2 (default: no split)
-  --seed <u64>         shuffle seed for the split (default 42)
+  --seed <u64>         shuffle seed for the split, and the k-means start (default 42)
   --scale              standardize features (fit on training rows only)
 
 Examples:
   cargo run -- linear_regression data/big.csv --test-ratio 0.2 --seed 1 --scale
   cargo run -- logistic_regression data/classify.csv --test-ratio 0.2 --seed 1 --scale
   cargo run -- knn data/classify.csv --test-ratio 0.2 --seed 1 --scale
-  cargo run -- knn_regression data/big.csv --test-ratio 0.2 --seed 1 --scale";
+  cargo run -- knn_regression data/big.csv --test-ratio 0.2 --seed 1 --scale
+  cargo run -- kmeans data/classify.csv --k 2 --scale";
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -77,6 +82,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "logistic_regression" => run_logistic_regression(&x_train, &y_train, test.as_ref(), opts),
         "knn" => run_knn(&x_train, &y_train, test.as_ref(), opts, false),
         "knn_regression" => run_knn(&x_train, &y_train, test.as_ref(), opts, true),
+        "kmeans" => run_kmeans(&x_train, &y_train, test.as_ref(), opts, seed),
         other => Err(format!("unknown model '{other}'")),
     }
 }
@@ -163,6 +169,36 @@ fn run_knn(
     Ok(())
 }
 
+fn run_kmeans(
+    x: &Matrix,
+    y: &Vector,
+    test: Option<&(Matrix, Vector)>,
+    opts: &[String],
+    seed: u64,
+) -> Result<(), String> {
+    let k: usize = flag(opts, "--k", 3)?;
+    let max_iters: usize = flag(opts, "--max-iters", 300)?;
+    let n_init: usize = flag(opts, "--n-init", 10)?;
+
+    // The labels are never used to fit; they only feed the purity report.
+    let mut model = KMeans::new(k, max_iters, seed).with_n_init(n_init);
+    model.fit(x).map_err(fmt_err)?;
+
+    println!("\n--- kmeans (k={k}, max_iters={max_iters}, n_init={n_init}, seed={seed}) ---");
+    println!("iterations: {}", model.iterations());
+    println!("centroids (one row per cluster):");
+    let c = model.centroids();
+    for r in 0..c.rows {
+        println!("  {r}: {:?}", &c.data[r * c.cols..(r + 1) * c.cols]);
+    }
+
+    report_kmeans("train", &model, x, y)?;
+    if let Some((x_test, y_test)) = test {
+        report_kmeans("test", &model, x_test, y_test)?;
+    }
+    Ok(())
+}
+
 fn report_regression(
     label: &str,
     model: &LinearRegression,
@@ -225,6 +261,48 @@ fn report_knn(
         f1_score(y, &preds).map_err(fmt_err)?
     );
     Ok(())
+}
+
+fn report_kmeans(
+    label: &str,
+    model: &KMeans,
+    x: &Matrix,
+    y: &Vector,
+) -> Result<(), String> {
+    let clusters = model.predict(x).map_err(fmt_err)?;
+    let inertia = model.inertia(x).map_err(fmt_err)?;
+
+    let mut sizes = vec![0usize; model.centroids().rows];
+    for &c in clusters.as_slice() {
+        sizes[c as usize] += 1;
+    }
+
+    println!(
+        "[{label}] n={} inertia={:.6} purity={:.4} sizes={:?}",
+        y.len(),
+        inertia,
+        purity(&clusters, y),
+        sizes
+    );
+    Ok(())
+}
+
+/// Fraction of rows whose label matches the most common label in their cluster.
+/// 1.0 means every cluster contains a single label.
+fn purity(clusters: &Vector, y: &Vector) -> f64 {
+    let mut counts: HashMap<(usize, u64), usize> = HashMap::new();
+    for (&c, &label) in clusters.as_slice().iter().zip(y.as_slice()) {
+        *counts.entry((c as usize, label.to_bits())).or_insert(0) += 1;
+    }
+
+    let mut best: HashMap<usize, usize> = HashMap::new();
+    for (&(cluster, _), &n) in &counts {
+        let e = best.entry(cluster).or_insert(0);
+        if n > *e {
+            *e = n;
+        }
+    }
+    best.values().sum::<usize>() as f64 / y.len() as f64
 }
 
 fn check_finite(weights: &[f64], bias: f64) -> Result<(), String> {
