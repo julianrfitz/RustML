@@ -20,9 +20,12 @@ A machine learning library in Rust, built from scratch as a learning project. Ev
 - [x] Preprocessing (feature scaling)
 - [x] Logistic Regression (binary, batch gradient descent)
 - [x] Classification metrics (accuracy, precision, recall, F1, log loss)
-- [x] R reference scripts for linear regression, logistic regression, and k-NN
 - [x] k-Nearest Neighbors (classification and regression)
-- [ ] Additional supervised and unsupervised algorithms (k-means, regularization, cross-validation, decision trees)
+- [x] k-means clustering (Lloyd's algorithm with restarts)
+- [x] R reference scripts for every model
+- [ ] Regularization
+- [ ] Cross-validation
+- [ ] Decision trees
 
 ## Project Structure
 
@@ -37,7 +40,8 @@ examples/
 reference/
 ├── linear_regression.R        # the small datasets fitted with R's lm()
 ├── logistic_regression.R      # classify.csv fitted with R's glm()
-└── knn.R                      # classify.csv and big.csv checked with class::knn and brute force
+├── knn.R                      # classify.csv and big.csv checked with class::knn and brute force
+└── kmeans.R                   # classify.csv clustered with R's kmeans()
 src/
 ├── lib.rs
 ├── main.rs                    # command-line runner
@@ -54,7 +58,9 @@ src/
     ├── mod.rs
     ├── linear_regression.rs   # LinearRegression: fit, predict, weights, bias
     ├── logistic_regression.rs # LogisticRegression: fit, predict, predict_proba, weights, bias; sigmoid
-    └── knn.rs                 # KNearestNeighbors: fit, predict (classification), predict_regression
+    ├── knn.rs                 # KNearestNeighbors: fit, predict (classification), predict_regression
+    ├── kmeans.rs              # KMeans: with_n_init, fit, predict, centroids, inertia, iterations
+    └── util.rs                # row and squared_distance, shared by k-NN and k-means
 ```
 
 ## Getting Started
@@ -83,13 +89,14 @@ cargo run -- <model> <csv_path> [options]
 | `logistic_regression` | A 0 or 1 label | Accuracy, precision, recall, F1, log loss |
 | `knn` | A 0 or 1 label | Accuracy, precision, recall, F1 |
 | `knn_regression` | A number | MSE, RMSE, R² |
+| `kmeans` | A cluster number | Inertia, purity, cluster sizes |
 
 General options (all models):
 
 | Option | Default | Description |
 | --- | --- | --- |
 | `--test-ratio <f64>` | no split | Fraction of rows held out for testing, e.g. `0.2` |
-| `--seed <u64>` | `42` | Shuffle seed for the split |
+| `--seed <u64>` | `42` | Seed for the split shuffle and the k-means starting rows |
 | `--scale` | off | Standardize features, using training rows only to fit the scaler |
 
 Model options:
@@ -99,6 +106,9 @@ Model options:
 | `--lr <f64>` | linear, logistic | `0.05` linear, `0.1` logistic | Learning rate |
 | `--epochs <n>` | linear, logistic | `5000` | Number of gradient descent steps |
 | `--k <n>` | knn, knn_regression | `5` | Number of neighbors |
+| `--k <n>` | kmeans | `3` | Number of clusters |
+| `--max-iters <n>` | kmeans | `300` | Maximum iterations per run |
+| `--n-init <n>` | kmeans | `10` | Number of random starts; the run with the lowest inertia is kept |
 
 ### Linear Regression
 
@@ -157,11 +167,36 @@ cargo run -- knn_regression data/big.csv --scale --k 5
 
 Without `--test-ratio`, these scores are computed on the training rows, and each row counts as its own nearest neighbor, so they are optimistic. Add `--test-ratio 0.2` for an honest estimate. Use an odd `k` for classification, because a tie in the vote goes to label 0.
 
+### k-means
+
+`kmeans` groups rows into `k` clusters without using the target column. Distances are Euclidean, so use `--scale` unless the features already share a scale.
+
+```bash
+cargo run -- kmeans data/classify.csv --k 2 --scale
+```
+
+```text
+Loaded 200 rows x 2 features from data/classify.csv
+
+--- kmeans (k=2, max_iters=300, n_init=10, seed=42) ---
+iterations: 5
+centroids (one row per cluster):
+  0: [-0.734617749715533, -0.7942005659741348]
+  1: [0.7200708635825525, 0.77847382209346]
+[train] n=200 inertia=170.551762 purity=0.9650 sizes=[99][101]
+```
+
+- **Inertia** is the sum of squared distances from each row to its nearest centroid. Lower is tighter, but it tends to fall as `k` grows, so only compare runs with the same `k` and the same data.
+- **Purity** is the fraction of rows whose label matches the most common label in their cluster. It is only meaningful when the last CSV column holds class labels.
+- Cluster numbers are arbitrary. A different seed can find the same clusters in a different order.
+
+The CSV still needs a numeric last column, even though `kmeans` does not use it for fitting.
+
 ### Scaling and Divergence
 
-With `--scale`, the weights and bias apply to the standardized features, so they differ from the coefficients in the original units.
+With `--scale`, the weights, bias, and centroids are in standardized units, so they differ from values in the original units.
 
-If training diverges, the runner reports an error. Add `--scale` or lower `--lr` and try again. For example, `big.csv` diverges at the default learning rate without scaling, but trains with either `--scale` or `--lr 0.01`.
+If linear or logistic regression diverges, the runner reports an error. Add `--scale` or lower `--lr` and try again. For example, `big.csv` diverges at the default learning rate without scaling, but trains with either `--scale` or `--lr 0.01`.
 
 ### CSV Format
 
@@ -267,6 +302,30 @@ fn main() {
 }
 ```
 
+### k-means
+
+```rust
+use rust_ml::data::load_csv;
+use rust_ml::models::KMeans;
+use rust_ml::preprocessing::StandardScaler;
+
+fn main() {
+    // The labels are ignored because k-means is unsupervised
+    let (x, _) = load_csv("data/classify.csv").unwrap();
+    let (_, x_scaled) = StandardScaler::fit_transform(&x).unwrap();
+
+    // 2 clusters, at most 300 iterations, seed 42, best of 10 starts
+    let mut model = KMeans::new(2, 300, 42).with_n_init(10);
+    model.fit(&x_scaled).unwrap();
+
+    let clusters = model.predict(&x_scaled).unwrap(); // 0.0, 1.0, ...
+    println!("first row is in cluster {}", clusters.as_slice());[0]
+    println!("inertia: {}", model.inertia(&x_scaled).unwrap());
+}
+```
+
+`KMeans::new` uses a single start unless you call `with_n_init`. The command-line runner defaults to 10.
+
 ## Checking Against R
 
 Each script in `reference/` fits the same data with a standard R tool. Compare its output with the Rust output. Run all commands from the repository root.
@@ -283,7 +342,7 @@ cargo run -- linear_regression data/noisy.csv
 
 ### Logistic regression
 
-`reference/logistic_regression.R` fits `classify.csv` with `glm()` on all rows, using standardized features (population standard deviation, like `StandardScaler`). Train the Rust model long enough to converge, and compare the weights, bias, and metrics.
+`reference/logistic_regression.R` fits `classify.csv` with `glm()` on all rows, using standardized features (population standard deviation, like `StandardScaler`) and then raw features. Train the Rust model long enough to converge, and compare it with the standardized results.
 
 ```bash
 Rscript reference/logistic_regression.R
@@ -298,6 +357,15 @@ cargo run -- logistic_regression data/classify.csv --scale --lr 1 --epochs 20000
 Rscript reference/knn.R
 cargo run -- knn data/classify.csv --scale --k 5
 cargo run -- knn_regression data/big.csv --scale --k 5
+```
+
+### k-means
+
+`reference/kmeans.R` clusters `classify.csv` with `kmeans()`, using Lloyd's algorithm, 25 random starts, standardized features, and `k = 2`. Compare the centroids, inertia, sizes, and purity. The clusters may be in a different order.
+
+```bash
+Rscript reference/kmeans.R
+cargo run -- kmeans data/classify.csv --scale --k 2
 ```
 
 The reference scripts fit all rows with no train/test split, because R cannot reproduce the Rust shuffle. Do not pass `--test-ratio` when comparing.
@@ -321,10 +389,15 @@ The reference scripts fit all rows with no train/test split, because R cannot re
   - Classification takes the majority label among the `k` nearest rows, and a tie goes to 0. Regression takes their mean target.
   - If `k` is larger than the number of training rows, all rows are used.
   - Each prediction costs O(n log n) in the number of training rows.
+- **k-means**: `fit` runs Lloyd's algorithm `n_init` times and keeps the run with the lowest inertia.
+  - Each run starts from `k` different rows chosen at random.
+  - It then alternates between assigning each row to its nearest centroid and moving each centroid to the mean of its rows. It stops when no assignment changes or after `max_iters` iterations.
+  - Restarts help because a single run can get stuck in a poor local optimum.
+  - An empty cluster keeps its previous centroid.
 - **Classification metrics**: Label 1 is the positive class. Precision, recall, and F1 return 0 when their denominator is 0. `log_loss` clamps probabilities to [1e-15, 1 − 1e-15] to avoid ln(0).
 - **Train/test split**: Row indices are shuffled with Fisher-Yates, then divided into test and train sets. Each row stays paired with its target.
 - **Feature scaling**: `StandardScaler` rescales each column with z = (x − mean) / std.
   - It uses the population standard deviation (divide by n). R's `scale()` divides by n − 1, so its values differ slightly.
   - The scaler is fitted on the training rows and then applied to the test rows, so no test data leaks into training.
   - A constant column becomes all zeros instead of NaN.
-- **Randomness**: `Rng` is a small xorshift64 generator. The same seed always gives the same split. It is not suitable for cryptography.
+- **Randomness**: `Rng` is a small xorshift64 generator. The same seed always gives the same split and the same k-means starting rows. It is not suitable for cryptography.
